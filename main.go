@@ -661,13 +661,13 @@ func submitFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ❗ Feedback allowed only after close
+	//Feedback allowed only after close
 	if status != "closed" {
 		httpError(w, 400, "Feedback allowed only for closed complaints")
 		return
 	}
 
-	// ✅ SATISFIED
+	//SATISFIED
 	if body.Satisfied {
 		_, err := db.Exec(context.Background(),
 			`UPDATE complaints
@@ -692,7 +692,7 @@ func submitFeedback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// ❌ NOT SATISFIED → REOPEN
+	//NOT SATISFIED → REOPEN
 	if len(body.Reason) < 10 {
 		httpError(w, 400, "Reason must be at least 10 characters")
 		return
