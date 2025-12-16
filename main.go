@@ -24,6 +24,7 @@ var (
 	senderEmail    = "bevaradineshsaimanikanta@gmail.com"
 	senderPassword = "ghzs lqqz fknz miui"
 )
+var adminEmail = "admin@company.com"
 
 // -------------------- VALIDATION -----------------------
 
@@ -54,6 +55,11 @@ type Complaint struct {
 	Status     string    `json:"status"`
 	CreatedAt  time.Time `json:"created_at"`
 	Priority   string    `json:"priority"`
+}
+
+type FeedbackPayload struct {
+	Satisfied bool   `json:"satisfied"`
+	Reason    string `json:"reason,omitempty"`
 }
 
 type AssignPayload struct {
@@ -104,6 +110,11 @@ func main() {
 		"/complaint/{id}/resolve",
 		authMiddleware("staff", resolveComplaint),
 	).Methods("PUT")
+	r.HandleFunc(
+		"/complaint/{id}/feedback",
+		submitFeedback,
+	).Methods("POST")
+	r.HandleFunc("/complaint/{id}/feedback", submitFeedback).Methods("POST")
 
 	log.Println("Server running at http://localhost:8080")
 	if err := http.ListenAndServe(":8080", r); err != nil {
@@ -621,6 +632,108 @@ func resolveComplaint(w http.ResponseWriter, r *http.Request) {
 
 	json.NewEncoder(w).Encode(map[string]string{
 		"message": "Complaint resolved successfully",
+	})
+}
+
+func submitFeedback(w http.ResponseWriter, r *http.Request) {
+	id, _ := strconv.Atoi(mux.Vars(r)["id"])
+
+	var body FeedbackPayload
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		httpError(w, 400, "Invalid JSON body")
+		return
+	}
+
+	var (
+		status     string
+		assignedTo *int
+		userEmail  string
+		staffEmail string
+	)
+
+	err := db.QueryRow(context.Background(),
+		`SELECT status, assigned_to, email
+		 FROM complaints WHERE id=$1`, id).
+		Scan(&status, &assignedTo, &userEmail)
+
+	if err != nil {
+		httpError(w, 404, "Complaint not found")
+		return
+	}
+
+	// ❗ Feedback allowed only after close
+	if status != "closed" {
+		httpError(w, 400, "Feedback allowed only for closed complaints")
+		return
+	}
+
+	// ✅ SATISFIED
+	if body.Satisfied {
+		_, err := db.Exec(context.Background(),
+			`UPDATE complaints
+			 SET satisfaction=true
+			 WHERE id=$1`, id)
+
+		if err != nil {
+			httpError(w, 500, "Failed to save feedback")
+			return
+		}
+
+		// notify admin
+		go sendEmail(
+			adminEmail,
+			"Complaint Closed Successfully",
+			"Complaint ID "+strconv.Itoa(id)+" was confirmed as resolved by the user.",
+		)
+
+		json.NewEncoder(w).Encode(map[string]string{
+			"message": "Thank you for your feedback. Ticket closed.",
+		})
+		return
+	}
+
+	// ❌ NOT SATISFIED → REOPEN
+	if len(body.Reason) < 10 {
+		httpError(w, 400, "Reason must be at least 10 characters")
+		return
+	}
+
+	_, err = db.Exec(context.Background(),
+		`UPDATE complaints
+		 SET satisfaction=false,
+		     feedback_reason=$1,
+		     status='open',
+		     reopened_at=NOW()
+		 WHERE id=$2`,
+		body.Reason, id)
+
+	if err != nil {
+		httpError(w, 500, "Failed to reopen complaint")
+		return
+	}
+
+	// get staff email
+	if assignedTo != nil {
+		_ = db.QueryRow(context.Background(),
+			`SELECT email FROM support_staff WHERE id=$1`,
+			*assignedTo).Scan(&staffEmail)
+
+		go sendEmail(
+			staffEmail,
+			"Complaint Reopened by User",
+			"Complaint ID "+strconv.Itoa(id)+" reopened.\n\nReason:\n"+body.Reason,
+		)
+	}
+
+	// notify admin
+	go sendEmail(
+		adminEmail,
+		"Complaint Reopened",
+		"Complaint ID "+strconv.Itoa(id)+" reopened by user.\n\nReason:\n"+body.Reason,
+	)
+
+	json.NewEncoder(w).Encode(map[string]string{
+		"message": "Complaint reopened successfully.",
 	})
 }
 
