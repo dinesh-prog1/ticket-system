@@ -3,11 +3,15 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"log"
 	"net/http"
 	"net/smtp"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -46,15 +50,16 @@ var allowedPriorities = map[string]bool{
 // -------------------- MODELS -----------------------
 
 type Complaint struct {
-	ID         int       `json:"id"`
-	Name       string    `json:"name"`
-	Email      string    `json:"email"`
-	Subject    string    `json:"subject"`
-	Message    string    `json:"message"`
-	AssignedTo *int      `json:"assigned_to"`
-	Status     string    `json:"status"`
-	CreatedAt  time.Time `json:"created_at"`
-	Priority   string    `json:"priority"`
+	ID             int       `json:"id"`
+	Name           string    `json:"name"`
+	Email          string    `json:"email"`
+	Subject        string    `json:"subject"`
+	Message        string    `json:"message"`
+	AssignedTo     *int      `json:"assigned_to"`
+	Status         string    `json:"status"`
+	CreatedAt      time.Time `json:"created_at"`
+	Priority       string    `json:"priority"`
+	ScreenshotPath string    `json:"screenshot_path,omitempty"`
 }
 
 type FeedbackPayload struct {
@@ -114,7 +119,6 @@ func main() {
 		"/complaint/{id}/feedback",
 		submitFeedback,
 	).Methods("POST")
-	r.HandleFunc("/complaint/{id}/feedback", submitFeedback).Methods("POST")
 
 	log.Println("Server running at http://localhost:8080")
 	if err := http.ListenAndServe(":8080", r); err != nil {
@@ -127,17 +131,38 @@ func main() {
 
 // CREATE COMPLAINT
 func createComplaint(w http.ResponseWriter, r *http.Request) {
-	var c Complaint
+	var err error
+	c := Complaint{}
+	contentType := r.Header.Get("Content-Type")
 
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
+	// ---------- JSON REQUEST ----------
+	if strings.Contains(contentType, "application/json") {
 
-	if err := dec.Decode(&c); err != nil {
-		httpError(w, 400, "Invalid JSON body")
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+			httpError(w, 400, "Invalid JSON body")
+			return
+		}
+		c.ScreenshotPath = ""
+		// ---------- MULTIPART REQUEST ----------
+	} else if strings.Contains(contentType, "multipart/form-data") {
+
+		if err := r.ParseMultipartForm(5 << 20); err != nil {
+			httpError(w, 400, "Invalid multipart form data")
+			return
+		}
+
+		c.Name = r.FormValue("name")
+		c.Email = r.FormValue("email")
+		c.Subject = r.FormValue("subject")
+		c.Message = r.FormValue("message")
+		c.Priority = r.FormValue("priority")
+
+	} else {
+		httpError(w, 400, "Unsupported Content-Type")
 		return
 	}
 
-	// VALIDATION
+	// ---------- VALIDATION ----------
 	if len(c.Name) < 2 {
 		httpError(w, 400, "Name must be at least 2 characters")
 		return
@@ -147,37 +172,82 @@ func createComplaint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !allowedSubjects[c.Subject] {
-		httpError(w, 400, "Invalid subject. Choose predefined options")
+		httpError(w, 400, "Invalid subject")
 		return
 	}
 	if len(c.Message) < 10 {
 		httpError(w, 400, "Message must be at least 10 characters")
 		return
 	}
-
 	if !allowedPriorities[c.Priority] {
-		httpError(w, 400, "Invalid priority (allowed: low, medium, high)")
+		httpError(w, 400, "Invalid priority")
 		return
 	}
 
-	sql := `INSERT INTO complaints (name, email, subject, message, priority, status, created_at)
-	VALUES ($1,$2,$3,$4,$5,'open',NOW())
+	// ---------- FILE UPLOAD ----------
+	// ---------- FILE UPLOAD ----------
+	if strings.Contains(contentType, "multipart/form-data") {
+
+		file, header, err := r.FormFile("screenshot")
+		if err == nil { // screenshot is optional
+			defer file.Close()
+
+			allowedExt := map[string]bool{
+				".jpg":  true,
+				".jpeg": true,
+				".png":  true,
+				".pdf":  true,
+			}
+
+			ext := strings.ToLower(filepath.Ext(header.Filename))
+			if !allowedExt[ext] {
+				httpError(w, 400, "Invalid file type")
+				return
+			}
+
+			_ = os.MkdirAll("uploads/screenshots", os.ModePerm)
+
+			filename := strconv.FormatInt(time.Now().UnixNano(), 10) + ext
+			path := "uploads/screenshots/" + filename
+
+			dst, err := os.Create(path)
+			if err != nil {
+				httpError(w, 500, "Unable to save file")
+				return
+			}
+			defer dst.Close()
+
+			if _, err := io.Copy(dst, file); err != nil {
+				httpError(w, 500, "File save failed")
+				return
+			}
+
+			c.ScreenshotPath = path
+		}
+	}
+
+	// ---------- INSERT ----------
+	sql := `
+	INSERT INTO complaints
+	(name, email, subject, message, priority, status, created_at, screenshot_path)
+	VALUES ($1,$2,$3,$4,$5,'open',NOW(),$6)
 	RETURNING id, created_at, status
 	`
-	go sendEmail(
-		c.Email,
-		"Complaint Received",
-		"Hello "+c.Name+",\n\nYour complaint has been received.\n\nStatus: Open\n\nThank you.",
-	)
-
-	err := db.QueryRow(context.Background(), sql,
-		c.Name, c.Email, c.Subject, c.Message, c.Priority,
+	err = db.QueryRow(context.Background(), sql,
+		c.Name, c.Email, c.Subject, c.Message, c.Priority, c.ScreenshotPath,
 	).Scan(&c.ID, &c.CreatedAt, &c.Status)
 
 	if err != nil {
 		httpError(w, 500, "Database insert error")
 		return
 	}
+
+	// email user
+	go sendEmail(
+		c.Email,
+		"Complaint Received",
+		"Your complaint has been received successfully.",
+	)
 
 	json.NewEncoder(w).Encode(c)
 }
