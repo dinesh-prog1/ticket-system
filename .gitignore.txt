@@ -1,5 +1,0 @@
-.env
-*.exe
-*.log
-.vscode/
-.idea/
