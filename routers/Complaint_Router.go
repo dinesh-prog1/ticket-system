@@ -33,4 +33,10 @@ func RegisterComplaintRoutes(r *mux.Router) {
 		"/staff/{id}/complaints",
 		helper.AuthMiddleware("staff", complaintController.GetByStaff),
 	).Methods("GET")
+
+	r.HandleFunc(
+		"/admin/complaint/{id}/close",
+		helper.AuthMiddleware("admin", complaintController.AdminClose),
+	).Methods("PUT")
+
 }

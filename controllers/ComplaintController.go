@@ -238,3 +238,19 @@ func (c *ComplaintController) GetByStaff(w http.ResponseWriter, r *http.Request)
 
 	helper.JsonResponse(w, list)
 }
+func (c *ComplaintController) AdminClose(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.Atoi(mux.Vars(r)["id"])
+	if err != nil {
+		helper.HttpError(w, 400, "Invalid complaint ID")
+		return
+	}
+
+	if err := c.Service.AdminClose(uint(id)); err != nil {
+		helper.HttpError(w, 400, err.Error())
+		return
+	}
+
+	helper.JsonResponse(w, map[string]string{
+		"message": "Complaint closed by admin",
+	})
+}

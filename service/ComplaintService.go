@@ -2,6 +2,8 @@ package service
 
 import (
 	"errors"
+	"strconv"
+	"ticket-system/helper"
 	"ticket-system/models"
 	"ticket-system/repositories"
 )
@@ -37,84 +39,54 @@ func (s *ComplaintService) Assign(id, staff uint) error {
 	// assign + move to in_progress
 	return s.Repo.Assign(id, staff)
 }
-
 func (s *ComplaintService) Close(id, staff uint) error {
-
-	// get complaint
-	complaint, err := s.Repo.Get(id)
+	comp, err := s.Repo.Get(id)
 	if err != nil {
 		return errors.New("complaint not found")
 	}
 
-	// check assignment
-	if complaint.AssignedTo == nil || *complaint.AssignedTo != staff {
+	if comp.AssignedTo == nil || *comp.AssignedTo != staff {
 		return errors.New("you can close only your assigned complaints")
 	}
 
-	// already closed?
-	if complaint.Status == "closed" {
+	if comp.Status == "closed" {
 		return errors.New("complaint already closed")
 	}
 
-	//  close complaint
-	return s.Repo.Close(id)
+	return s.Repo.Close(id, staff)
 }
 
 func (s *ComplaintService) GetByStaff(id uint) ([]models.Complaint, error) {
 	return s.Repo.ByStaff(id)
 }
 
-// package service
+func (s *ComplaintService) AdminClose(id uint) error {
 
-// import (
-// 	"errors"
-// 	"strings"
+	comp, err := s.Repo.Get(id)
+	if err != nil {
+		return errors.New("complaint not found")
+	}
 
-// 	"ticket-system/models"
-// 	"ticket-system/repositories"
-// )
+	if comp.Status == "closed" {
+		return errors.New("complaint already closed")
+	}
 
-// type ComplaintService struct {
-// 	Repo *repositories.ComplaintRepository
-// }
+	// close + mark closed_by admin
+	if err := s.Repo.AdminClose(id); err != nil {
+		return err
+	}
 
-// func (s *ComplaintService) Create(c *models.Complaint) error {
+	//  SEND MAIL
+	go helper.SendEmail(
+		comp.Email,
+		"Complaint Closed by Admin",
+		"Hello,\n\n"+
+			"Your complaint has been closed by the admin.\n\n"+
+			"Complaint ID : "+strconv.Itoa(int(id))+"\n"+
+			"Status       : Closed\n\n"+
+			"If you have further concerns, please raise a new complaint.\n\n"+
+			"Regards,\nEmployeeGalaxy Support Team",
+	)
 
-// 	if len(c.Name) < 2 {
-// 		return errors.New("name too short")
-// 	}
-// 	if !strings.Contains(c.Email, "@") {
-// 		return errors.New("invalid email")
-// 	}
-// 	if len(c.Message) < 10 {
-// 		return errors.New("message too short")
-// 	}
-
-// 	c.Status = "open"
-// 	return s.Repo.Create(c)
-// }
-
-// func (s *ComplaintService) List() ([]models.Complaint, error) {
-// 	return s.Repo.FindAll()
-// }
-
-// func (s *ComplaintService) Get(id uint) (*models.Complaint, error) {
-// 	return s.Repo.FindByID(id)
-// }
-
-// func (s *ComplaintService) Assign(id uint, staffID uint) error {
-// 	return s.Repo.Assign(id, staffID)
-// }
-
-// func (s *ComplaintService) Close(id uint, staffID uint) error {
-// 	rows, err := s.Repo.Close(id, staffID)
-// 	if err != nil || rows == 0 {
-// 		return errors.New("not allowed to close this complaint")
-// 	}
-// 	return nil
-// }
-
-// func (s *ComplaintService) GetComplaintsByStaff(staffID uint) ([]models.Complaint, error) {
-// 	// business rules can go here later (permissions, filters, etc.)
-// 	return s.Repo.FindByStaffID(staffID)
-// }
+	return nil
+}
