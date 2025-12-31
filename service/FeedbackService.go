@@ -3,13 +3,13 @@ package service
 import (
 	"errors"
 
-	"ticket-system/helper"
 	"ticket-system/models"
 	"ticket-system/repositories"
 )
 
 type FeedbackService struct {
-	Repo *repositories.FeedbackRepository
+	Repo         *repositories.FeedbackRepository
+	TicketMailer *TicketService
 }
 
 func (s *FeedbackService) Submit(id uint, fb *models.Feedback) error {
@@ -23,31 +23,30 @@ func (s *FeedbackService) Submit(id uint, fb *models.Feedback) error {
 		return errors.New("feedback allowed only for closed complaints")
 	}
 
-	if fb.Satisfied && fb.Reason != "" {
-		return errors.New("reason must be empty when satisfied is true")
-	}
-
-	// 🔒 admin-closed complaints cannot reopen
+	// admin closed complaints cannot reopen
 	if complaint.ClosedBy == "admin" {
 		return errors.New("admin closed complaints cannot be reopened")
 	}
 
+	// satisfied → final close (NO EMAIL)
 	if fb.Satisfied {
 		return s.Repo.MarkSatisfied(id)
 	}
 
+	// not satisfied → reopen
 	if len(fb.Reason) < 10 {
 		return errors.New("reason must be at least 10 characters")
 	}
 
+	// reopen complaint
 	if err := s.Repo.ReopenInProgress(id, fb.Reason); err != nil {
 		return err
 	}
 
-	go helper.SendEmail(
-		complaint.Email,
-		"Your Complaint Has Been Reopened",
-		"Hello,\n\nYour complaint has been reopened and is in progress again.\n\nRegards,\nSupport Team",
+	// 🔥 SEND REOPEN EMAIL WITH FEEDBACK
+	go s.TicketMailer.SendComplaintReopenedEmail(
+		complaint,
+		fb.Reason,
 	)
 
 	return nil

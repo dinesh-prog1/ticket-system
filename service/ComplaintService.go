@@ -2,44 +2,42 @@ package service
 
 import (
 	"errors"
-	"strconv"
-	"ticket-system/helper"
 	"ticket-system/models"
 	"ticket-system/repositories"
 )
 
 type ComplaintService struct {
-	Repo *repositories.ComplaintRepository
+	Repo         *repositories.ComplaintRepository
+	TicketMailer *TicketService
 }
 
+func (s *ComplaintService) ReopenComplaint(u uint) {
+	panic("unimplemented")
+}
+
+// A️⃣ COMPLAINT CREATED → USER MAIL
 func (s *ComplaintService) Create(c *models.Complaint) error {
+
 	c.Status = "open"
-	return s.Repo.Create(c)
-}
 
-func (s *ComplaintService) List() ([]models.Complaint, error) {
-	return s.Repo.List()
-}
-
-func (s *ComplaintService) Get(id uint) (*models.Complaint, error) {
-	return s.Repo.Get(id)
-}
-func (s *ComplaintService) Assign(id, staff uint) error {
-
-	complaint, err := s.Repo.Get(id)
-	if err != nil {
-		return errors.New("complaint not found")
+	// 1. Save complaint
+	if err := s.Repo.Create(c); err != nil {
+		return err
 	}
 
-	//  admin cannot assign once work started
-	if complaint.Status != "open" {
-		return errors.New("complaint already in progress or closed")
-	}
+	// 2. Send "Complaint Created" mail
+	go s.TicketMailer.SendComplaintCreatedEmail(c)
 
-	// assign + move to in_progress
-	return s.Repo.Assign(id, staff)
+	return nil
 }
-func (s *ComplaintService) Close(id, staff uint) error {
+
+// B️⃣ COMPLAINT CLOSED BY STAFF → USER MAIL
+func (s *ComplaintService) Close(
+	id uint,
+	staff uint,
+	resolution string,
+) error {
+
 	comp, err := s.Repo.Get(id)
 	if err != nil {
 		return errors.New("complaint not found")
@@ -53,40 +51,66 @@ func (s *ComplaintService) Close(id, staff uint) error {
 		return errors.New("complaint already closed")
 	}
 
-	return s.Repo.Close(id, staff)
+	// 🔥 save resolution + close
+	if err := s.Repo.Close(id, staff, resolution); err != nil {
+		return err
+	}
+
+	// fetch updated complaint
+	updated, _ := s.Repo.Get(id)
+
+	// 🔥 send email with resolution
+	go s.TicketMailer.SendComplaintClosedEmail(updated)
+
+	return nil
 }
 
-func (s *ComplaintService) GetByStaff(id uint) ([]models.Complaint, error) {
-	return s.Repo.ByStaff(id)
+// OTHER METHODS (NO EMAILS HERE)
+func (s *ComplaintService) List() ([]models.Complaint, error) {
+	return s.Repo.List()
 }
 
-func (s *ComplaintService) AdminClose(id uint) error {
+func (s *ComplaintService) Get(id uint) (*models.Complaint, error) {
+	return s.Repo.Get(id)
+}
 
-	comp, err := s.Repo.Get(id)
+func (s *ComplaintService) Assign(id, staff uint) error {
+
+	complaint, err := s.Repo.Get(id)
 	if err != nil {
 		return errors.New("complaint not found")
 	}
 
-	if comp.Status == "closed" {
-		return errors.New("complaint already closed")
+	if complaint.Status != "open" {
+		return errors.New("complaint already in progress or closed")
 	}
 
-	// close + mark closed_by admin
-	if err := s.Repo.AdminClose(id); err != nil {
+	return s.Repo.Assign(id, staff)
+}
+
+func (s *ComplaintService) AdminClose(id uint, resolution string) error {
+
+	if resolution == "" {
+		return errors.New("resolution is required")
+	}
+
+	// close complaint with resolution
+	if err := s.Repo.AdminClose(id, resolution); err != nil {
 		return err
 	}
 
-	//  SEND MAIL
-	go helper.SendEmail(
-		comp.Email,
-		"Complaint Closed by Admin",
-		"Hello,\n\n"+
-			"Your complaint has been closed by the admin.\n\n"+
-			"Complaint ID : "+strconv.Itoa(int(id))+"\n"+
-			"Status       : Closed\n\n"+
-			"If you have further concerns, please raise a new complaint.\n\n"+
-			"Regards,\nEmployeeGalaxy Support Team",
-	)
+	// fetch updated complaint
+	comp, err := s.Repo.Get(id)
+	if err != nil {
+		return err
+	}
+
+	// send email
+	go s.TicketMailer.SendComplaintClosedEmail(comp)
 
 	return nil
+}
+
+func (s *ComplaintService) GetByStaff(id uint) ([]models.Complaint, error) {
+	return s.Repo.ByStaff(id)
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strconv"
@@ -94,12 +95,32 @@ func (c *ComplaintController) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		path := "uploads/" + handler.Filename
-		dst, _ := os.Create(path)
-		defer dst.Close()
-		io.Copy(dst, file)
+		// 1️⃣ original filename
+		originalName := handler.Filename
 
-		comp.ScreenshotPath = path
+		// 2️⃣ filesystem-safe name
+		cleanName := strings.ReplaceAll(originalName, " ", "_")
+
+		// 3️⃣ URL-safe name (🔥 required for Gmail)
+		encodedName := url.PathEscape(cleanName)
+
+		// 4️⃣ save file ONCE
+		path := "uploads/" + cleanName
+		dst, err := os.Create(path)
+		if err != nil {
+			helper.HttpError(w, 500, "Failed to save screenshot")
+			return
+		}
+		defer dst.Close()
+
+		if _, err := io.Copy(dst, file); err != nil {
+			helper.HttpError(w, 500, "Failed to write screenshot")
+			return
+		}
+
+		// 5️⃣ PUBLIC URL (ONLY THIS)
+		baseURL := os.Getenv("PUBLIC_BASE_URL")
+		comp.ScreenshotPath = baseURL + "/uploads/" + encodedName
 	}
 
 	// ---------------- SAVE ----------------
@@ -108,17 +129,6 @@ func (c *ComplaintController) Create(w http.ResponseWriter, r *http.Request) {
 		helper.HttpError(w, 400, err.Error())
 		return
 	}
-
-	go helper.SendEmail(
-		comp.Email,
-		"Complaint Created Successfully",
-		"Hello "+comp.Name+",\n\n"+
-			"Your complaint has been registered successfully.\n\n"+
-			"Subject  : "+comp.Subject+"\n"+
-			"Priority : "+comp.Priority+"\n\n"+
-			"Our support team will get back to you shortly.\n\n"+
-			"Regards,\nEmployeeGalaxy Support Team",
-	)
 
 	helper.JsonResponse(w, comp)
 }
@@ -183,7 +193,6 @@ func (c *ComplaintController) Close(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// get staff_id from context
 	val := r.Context().Value("staff_id")
 	if val == nil {
 		helper.HttpError(w, 401, "Unauthorized")
@@ -191,33 +200,27 @@ func (c *ComplaintController) Close(w http.ResponseWriter, r *http.Request) {
 	}
 	staffID := val.(int)
 
-	// close complaint (ONLY ONCE)
-	if err := c.Service.Close(uint(id), uint(staffID)); err != nil {
+	// 🔥 READ RESOLUTION
+	var body struct {
+		Resolution string `json:"resolution"`
+	}
+
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		helper.HttpError(w, 400, "Invalid request body")
+		return
+	}
+
+	if strings.TrimSpace(body.Resolution) == "" {
+		helper.HttpError(w, 400, "Resolution is required")
+		return
+	}
+
+	// 🔥 PASS RESOLUTION
+	if err := c.Service.Close(uint(id), uint(staffID), body.Resolution); err != nil {
 		helper.HttpError(w, 403, err.Error())
 		return
 	}
 
-	// fetch user email
-	var userEmail string
-	if err := helper.DB.Raw(
-		"SELECT email FROM complaints WHERE id = ?",
-		id,
-	).Scan(&userEmail).Error; err == nil {
-
-		// send mail async
-		go helper.SendEmail(
-			userEmail,
-			"Your Complaint Has Been Resolved",
-			"Hello,\n\n"+
-				"Your complaint has been successfully resolved and the ticket is now closed.\n\n"+
-				"Complaint ID : "+strconv.Itoa(id)+"\n"+
-				"Status       : Closed\n\n"+
-				"If you are not satisfied, you may reopen the complaint by providing feedback.\n\n"+
-				"Regards,\nEmployeeGalaxy Support Team",
-		)
-	}
-
-	// send response ONCE
 	helper.JsonResponse(w, map[string]string{
 		"message": "Complaint closed successfully",
 	})
@@ -238,19 +241,21 @@ func (c *ComplaintController) GetByStaff(w http.ResponseWriter, r *http.Request)
 
 	helper.JsonResponse(w, list)
 }
+
+type AdminCloseRequest struct {
+	Resolution string `json:"resolution"`
+}
+
 func (c *ComplaintController) AdminClose(w http.ResponseWriter, r *http.Request) {
-	id, err := strconv.Atoi(mux.Vars(r)["id"])
-	if err != nil {
-		helper.HttpError(w, 400, "Invalid complaint ID")
+	id := helper.GetIDParam(r)
+
+	var req AdminCloseRequest
+	json.NewDecoder(r.Body).Decode(&req)
+
+	if err := c.Service.AdminClose(id, req.Resolution); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	if err := c.Service.AdminClose(uint(id)); err != nil {
-		helper.HttpError(w, 400, err.Error())
-		return
-	}
-
-	helper.JsonResponse(w, map[string]string{
-		"message": "Complaint closed by admin",
-	})
+	w.WriteHeader(http.StatusOK)
 }

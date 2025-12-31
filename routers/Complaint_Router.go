@@ -3,17 +3,19 @@ package routers
 import (
 	"ticket-system/controllers"
 	"ticket-system/helper"
-	"ticket-system/repositories"
 	"ticket-system/service"
 
 	"github.com/gorilla/mux"
 )
 
-func RegisterComplaintRoutes(r *mux.Router) {
+func RegisterComplaintRoutes(
+	r *mux.Router,
+	complaintService *service.ComplaintService,
+) {
 
-	complaintRepo := &repositories.ComplaintRepository{DB: helper.DB}
-	complaintService := &service.ComplaintService{Repo: complaintRepo}
-	complaintController := &controllers.ComplaintController{Service: complaintService}
+	complaintController := &controllers.ComplaintController{
+		Service: complaintService,
+	}
 
 	r.HandleFunc("/complaint", complaintController.Create).Methods("POST")
 	r.HandleFunc("/complaints", complaintController.List).Methods("GET")
@@ -38,5 +40,4 @@ func RegisterComplaintRoutes(r *mux.Router) {
 		"/admin/complaint/{id}/close",
 		helper.AuthMiddleware("admin", complaintController.AdminClose),
 	).Methods("PUT")
-
 }
